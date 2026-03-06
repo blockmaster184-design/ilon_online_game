@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <title>Snake Pro - Boost Mode</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        body { margin: 0; background: #05050a; overflow: hidden; font-family: 'Segoe UI', sans-serif; color: white; user-select: none; }
+        canvas { display: block; }
+        .overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.9); z-index: 10; }
+        .box { background: #111; padding: 40px; border-radius: 20px; border: 2px solid #00ff88; text-align: center; min-width: 300px; }
+        input { padding: 12px; border-radius: 8px; border: 1px solid #333; width: 200px; font-size: 16px; margin-bottom: 15px; text-align: center; background: #222; color: white; }
+        button { padding: 12px 25px; background: #00ff88; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 16px; color: #000; width: 100%; margin-top: 10px;}
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 5; pointer-events: none; }
+        #leaderboard { position: absolute; top: 20px; right: 20px; width: 200px; background: rgba(0,0,0,0.7); border-radius: 10px; padding: 15px; border-left: 4px solid #00ff88; font-size: 14px; }
+        #leaderboard h3 { margin: 0 0 10px 0; font-size: 16px; color: #00ff88; text-align: center; border-bottom: 1px solid #333; padding-bottom: 5px; }
+        .rank-item { display: flex; justify-content: space-between; margin-bottom: 5px; }
+        .my-rank { color: #00ff88; font-weight: bold; }
+        #minimap-container { position: absolute; bottom: 20px; right: 20px; width: 150px; height: 150px; background: rgba(0,0,0,0.5); border: 2px solid rgba(255,255,255,0.2); border-radius: 5px; }
+        #minimap-canvas { width: 100%; height: 100%; }
+        #death-menu { display: none; }
+        .boost-hint { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); color: rgba(255,255,255,0.5); font-size: 14px; }
+    </style>
+</head>
+<body>
+
+    <div id="start-menu" class="overlay">
+        <div class="box">
+            <h1>SNAKE BOOST</h1>
+            <input type="text" id="userName" placeholder="Ismingiz" maxlength="10"> <br>
+            <input type="number" id="roomId" placeholder="Xona ID"> <br>
+            <button onclick="initPeer(true)">Xona Ochish</button>
+            <button onclick="initPeer(false)" style="background: #00d4ff;">Kirish</button>
+        </div>
+    </div>
+
+    <div id="death-menu" class="overlay">
+        <div class="box">
+            <h2 style="color: #ff4757;">O'YIN TUGADI!</h2>
+            <p>Ball: <span id="final-score">0</span></p>
+            <button onclick="respawn()">Qayta o'ynash</button>
+            <button style="background: #ff4757; color: white;" onclick="location.reload()">Chiqish</button>
+        </div>
+    </div>
+
+    <div id="ui">
+        <div style="font-size: 24px;">Ball: <span id="score">0</span></div>
+        <div style="font-size: 18px; color: #00ff88;">O'rin: #<span id="my-pos">1</span></div>
+        <div id="active-powers"></div>
+    </div>
+
+    <div id="leaderboard">
+        <h3>REYTING</h3>
+        <div id="rank-list"></div>
+    </div>
+
+    <div class="boost-hint">Tezlashish uchun sichqonchani bosib turing (-ball)</div>
+
+    <div id="minimap-container"><canvas id="minimap-canvas"></canvas></div>
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        const miniCanvas = document.getElementById("minimap-canvas");
+        const mctx = miniCanvas.getContext("2d");
+        
+        const WORLD_SIZE = 3000;
+        let myId, myName, peer, conn, isDead = false;
+        let cam = { x: 0, y: 0 }, mouse = { x: 0, y: 0 }, isBoosting = false;
+        let myPos = { x: WORLD_SIZE/2, y: WORLD_SIZE/2 };
+        let mySegments = Array(15).fill({x: WORLD_SIZE/2, y: WORLD_SIZE/2});
+        let myScore = 0, myColor = `hsl(${Math.random()*360}, 80%, 50%)`;
+        
+        let players = {}, foods = [], powers = [];
+        let activeEffects = { speed: 0, double: 0, magnet: 0, shield: 0 };
+
+        for(let i=0; i<150; i++) spawnFood();
+        setInterval(spawnPowerUp, 10000);
+
+        function spawnFood() { foods.push({x: Math.random()*WORLD_SIZE, y: Math.random()*WORLD_SIZE, c: `hsl(${Math.random()*360}, 100%, 50%)`}); }
+        function spawnPowerUp() {
+            const types = [{t:'speed',c:'#00f2ff',i:'⚡'},{t:'double',c:'#f1c40f',i:'⭐'},{t:'magnet',c:'#e74c3c',i:'🧲'},{t:'shield',c:'#9b59b6',i:'🛡️'}];
+            const p = types[Math.floor(Math.random()*types.length)];
+            powers.push({x: Math.random()*WORLD_SIZE, y: Math.random()*WORLD_SIZE, ...p});
+        }
+
+        function initPeer(isHost) {
+            const id = document.getElementById("roomId").value;
+            myName = document.getElementById("userName").value || "Player";
+            if(!id) return alert("ID kiriting!");
+            myId = "S_" + Math.random().toString(36).substr(2, 5);
+            const rName = "uz-snake-" + id;
+            peer = isHost ? new Peer(rName) : new Peer();
+            peer.on('open', () => {
+                if(!isHost) { conn = peer.connect(rName); setupConn(); }
+                document.getElementById("start-menu").style.display = "none";
+                startLoop();
+            });
+            peer.on('connection', c => { conn = c; setupConn(); });
+        }
+
+        function setupConn() { conn.on('data', d => { if(d.id) players[d.id] = d; }); }
+
+        function startLoop() {
+            canvas.width = window.innerWidth; canvas.height = window.innerHeight;
+            miniCanvas.width = 150; miniCanvas.height = 150;
+            requestAnimationFrame(loop);
+        }
+
+        function loop() {
+            if(!isDead) update();
+            draw();
+            drawMinimap();
+            updateLeaderboard();
+            requestAnimationFrame(loop);
+        }
+
+        function update() {
+            let angle = Math.atan2(mouse.y - canvas.height/2, mouse.x - canvas.width/2);
+            
+            // TEZLASHISH MANTIQLARI
+            let baseSpeed = (activeEffects.speed > Date.now()) ? 8 : 4.5;
+            let finalSpeed = baseSpeed;
+
+            if(isBoosting && myScore > 20) {
+                finalSpeed *= 1.8; // Tezlikni oshirish
+                myScore -= 0.15;   // Har freymda ball kamayishi
+                if(mySegments.length > 5 && Math.random() > 0.8) mySegments.pop(); // Dumini qisqartirish
+            }
+
+            myPos.x += Math.cos(angle) * finalSpeed;
+            myPos.y += Math.sin(angle) * finalSpeed;
+
+            if(myPos.x < 0 || myPos.x > WORLD_SIZE || myPos.y < 0 || myPos.y > WORLD_SIZE) die();
+
+            mySegments.unshift({x: myPos.x, y: myPos.y});
+            mySegments.pop();
+            cam.x = myPos.x - canvas.width/2; cam.y = myPos.y - canvas.height/2;
+
+            // Ovqat yeyish
+            foods.forEach((f, i) => {
+                let dist = Math.hypot(myPos.x - f.x, myPos.y - f.y);
+                if(activeEffects.magnet > Date.now() && dist < 150) {
+                    f.x += (myPos.x - f.x) * 0.1; f.y += (myPos.y - f.y) * 0.1;
+                }
+                if(dist < 20) {
+                    myScore += (activeEffects.double > Date.now()) ? 20 : 10;
+                    if(mySegments.length < 200) mySegments.push({...mySegments[mySegments.length-1]});
+                    foods[i] = {x: Math.random()*WORLD_SIZE, y: Math.random()*WORLD_SIZE, c: f.c};
+                }
+            });
+
+            powers.forEach((p, i) => {
+                if(Math.hypot(myPos.x - p.x, myPos.y - p.y) < 30) {
+                    activeEffects[p.t] = Date.now() + 15000;
+                    powers.splice(i, 1);
+                }
+            });
+
+            if(activeEffects.shield < Date.now()) {
+                Object.values(players).forEach(p => {
+                    p.segments.forEach(s => { if(Math.hypot(myPos.x - s.x, myPos.y - s.y) < 12) die(); });
+                });
+            }
+
+            if(conn && conn.open) conn.send({id: myId, name: myName, segments: mySegments, color: myColor, score: Math.floor(myScore), shield: activeEffects.shield > Date.now(), boosting: isBoosting});
+            document.getElementById("score").innerText = Math.floor(myScore);
+        }
+
+        function updateLeaderboard() {
+            let list = Object.values(players).map(p => ({name: p.name, score: p.score, id: p.id}));
+            list.push({name: myName, score: Math.floor(myScore), id: myId});
+            list.sort((a,b) => b.score - a.score);
+            let myRank = list.findIndex(p => p.id === myId) + 1;
+            document.getElementById("my-pos").innerText = myRank;
+            let html = "";
+            list.slice(0, 6).forEach((p, i) => {
+                html += `<div class="rank-item ${p.id === myId ? 'my-rank' : ''}"><span>${i+1}. ${p.name}</span><span>${p.score}</span></div>`;
+            });
+            document.getElementById("rank-list").innerHTML = html;
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.save(); ctx.translate(-cam.x, -cam.y);
+            
+            // Grid
+            ctx.strokeStyle = "#1a1a2e"; ctx.lineWidth = 2;
+            for(let i=0; i<=WORLD_SIZE; i+=100) { ctx.moveTo(i,0); ctx.lineTo(i,WORLD_SIZE); ctx.moveTo(0,i); ctx.lineTo(WORLD_SIZE,i); }
+            ctx.stroke();
+
+            // Border
+            ctx.strokeStyle = "#00ff88"; ctx.lineWidth = 10; ctx.strokeRect(0, 0, WORLD_SIZE, WORLD_SIZE);
+
+            foods.forEach(f => { ctx.fillStyle = f.c; ctx.beginPath(); ctx.arc(f.x, f.y, 6, 0, Math.PI*2); ctx.fill(); });
+            powers.forEach(p => { ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, 15, 0, Math.PI*2); ctx.fill(); });
+
+            Object.values(players).forEach(p => drawSnake(p.segments, p.color, p.name, p.shield, p.boosting));
+            drawSnake(mySegments, myColor, myName, activeEffects.shield > Date.now(), isBoosting && myScore > 20);
+
+            ctx.restore();
+        }
+
+        function drawSnake(segs, col, name, shield, boosting) {
+            segs.forEach((s, i) => {
+                ctx.fillStyle = col; 
+                ctx.globalAlpha = shield ? 0.3 : (i===0 ? 1 : 0.4);
+                // Tezlashganda yorqinroq ko'rinish
+                if(boosting) ctx.shadowBlur = 15; ctx.shadowColor = col;
+                ctx.beginPath(); ctx.arc(s.x, s.y, 13, 0, Math.PI*2); ctx.fill();
+                ctx.shadowBlur = 0;
+            });
+            ctx.globalAlpha = 1; ctx.fillStyle = "white"; ctx.font = "bold 14px Arial"; ctx.textAlign = "center";
+            ctx.fillText(name, segs[0].x, segs[0].y - 25);
+        }
+
+        function drawMinimap() {
+            mctx.clearRect(0, 0, 150, 150); const s = 150 / WORLD_SIZE;
+            mctx.fillStyle = "#00ff88"; mctx.beginPath(); mctx.arc(myPos.x*s, myPos.y*s, 3, 0, Math.PI*2); mctx.fill();
+            mctx.fillStyle = "#ff4757"; Object.values(players).forEach(p => { mctx.beginPath(); mctx.arc(p.segments[0].x*s, p.segments[0].y*s, 2, 0, Math.PI*2); mctx.fill(); });
+        }
+
+        function die() { isDead = true; document.getElementById("final-score").innerText = Math.floor(myScore); document.getElementById("death-menu").style.display = "flex"; }
+        function respawn() { isDead = false; myScore = 0; myPos = { x: WORLD_SIZE/2, y: WORLD_SIZE/2 }; mySegments = Array(15).fill({x: WORLD_SIZE/2, y: WORLD_SIZE/2}); document.getElementById("death-menu").style.display = "none"; }
+        
+        window.addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+        window.addEventListener("mousedown", () => isBoosting = true);
+        window.addEventListener("mouseup", () => isBoosting = false);
+        // Telefonlar uchun:
+        window.addEventListener("touchstart", () => isBoosting = true);
+        window.addEventListener("touchend", () => isBoosting = false);
+    </script>
+</body>
+</html>
